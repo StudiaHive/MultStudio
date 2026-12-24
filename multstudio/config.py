@@ -8,35 +8,60 @@ TEMPLATE = {
     "cooldown_sec": 12,
     "vram_reserve_gb": 2,
     "paths": {
-        "models": "",
-        "lora": "",
-        "projects": "",
-        "output": "",
-        "temp": "",
-        "cache": "",
-        "frames": "",
+        "models": "models",
+        "lora": "models/lora",
+        "projects": "output",
+        "output": "output",
+        "temp": "temp",
+        "cache": "models/cache",
+        "frames": "frames",
     },
     "engines": {
         "stable_diffusion": {
-            "root": "",
-            "python": "",
+            "root": "engines/sd",
+            "python": "engines/sd/venv/Scripts/python.exe",
             "api": "http://127.0.0.1:7860",
-            "extra_args": ["--api", "--nowebui", "--medvram"],
+            "extra_args": [
+                "--api",
+                "--nowebui",
+                "--medvram",
+                "--ckpt-dir",
+                "models/sd",
+                "--lora-dir",
+                "models/lora",
+            ],
         },
         "wangp": {
-            "root": "",
-            "python": "",
-            "model_type": "",
+            "root": "engines/wangp",
+            "python": "runtime/wangp/Scripts/python.exe",
+            "model_type": "i2v",
             "cli_args": ["--attention", "sdpa"],
         },
-        "framepack": {"root": "", "python": ""},
-        "ffmpeg": "",
+        "framepack": {
+            "root": "engines/framepack",
+            "python": "runtime/framepack/Scripts/python.exe",
+        },
+        "ffmpeg": "runtime/ffmpeg/ffmpeg.exe",
     },
 }
 
 
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
 def config_path() -> Path:
-    return Path.cwd() / "config.json"
+    return repo_root() / "config.json"
+
+
+def resolve(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    path = Path(text)
+    if path.is_absolute():
+        return str(path)
+    return str((repo_root() / path).resolve())
 
 
 def load() -> dict:

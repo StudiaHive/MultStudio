@@ -1,0 +1,3 @@
+Чекпоинт Stable Diffusion, один файл .safetensors или .ckpt, кладётся в папку models\sd.
+LoRA кладутся в models\lora.
+Веса WanGP и FramePack сами скачаются при первой генерации. Их не нужно раскладывать по чужим репозиториям.

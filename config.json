@@ -1,0 +1,35 @@
+{
+  "ram_limit_gb": 20,
+  "memory_mode": "careful",
+  "cpu_threads": 12,
+  "cooldown_sec": 12,
+  "vram_reserve_gb": 2,
+  "paths": {
+    "models": "models",
+    "lora": "models/lora",
+    "projects": "output",
+    "output": "output",
+    "temp": "temp",
+    "cache": "models/cache",
+    "frames": "frames"
+  },
+  "engines": {
+    "stable_diffusion": {
+      "root": "engines/sd",
+      "python": "engines/sd/venv/Scripts/python.exe",
+      "api": "http://127.0.0.1:7860",
+      "extra_args": ["--api", "--nowebui", "--medvram", "--ckpt-dir", "models/sd", "--lora-dir", "models/lora"]
+    },
+    "wangp": {
+      "root": "engines/wangp",
+      "python": "runtime/wangp/Scripts/python.exe",
+      "model_type": "i2v",
+      "cli_args": ["--attention", "sdpa"]
+    },
+    "framepack": {
+      "root": "engines/framepack",
+      "python": "runtime/framepack/Scripts/python.exe"
+    },
+    "ffmpeg": "runtime/ffmpeg/ffmpeg.exe"
+  }
+}

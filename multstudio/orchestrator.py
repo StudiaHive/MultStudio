@@ -6,20 +6,21 @@ import uuid
 from pathlib import Path
 
 from multstudio import config as config_store
+from multstudio.config import resolve
 from multstudio.engines import run_framepack, run_sd, run_wangp, stop_sd
 from multstudio.ffmpeg_ops import concat, extract_last_frame
 from multstudio.prompt_gate import seal
 
 _lock = threading.Lock()
 _lanes = {"shared": threading.Lock(), "cuda:0": threading.Lock(), "cuda:1": threading.Lock()}
-_jobs = {}
-_order = []
-_holders = {"sd": None}
-_cancel = {}
+_jobs: dict[str, dict] = {}
+_order: list[str] = []
+_holders: dict = {"sd": None}
+_cancel: dict[str, dict] = {}
 _worker_started = False
 
 
-def stitch_episode(files, dest=""):
+def stitch_episode(files: list[str], dest: str = "") -> str:
     cfg = config_store.load()
     folder = (cfg.get("paths") or {}).get("output") or ""
     if dest.lower().endswith(".mp4"):
@@ -32,18 +33,18 @@ def stitch_episode(files, dest=""):
     return str(concat(cfg, [Path(item) for item in files], target))
 
 
-def list_jobs():
+def list_jobs() -> list[dict]:
     with _lock:
         return [_public(job) for job in (_jobs[item] for item in _order)]
 
 
-def get_job(job_id):
+def get_job(job_id: str) -> dict | None:
     with _lock:
         job = _jobs.get(job_id)
         return _public(job) if job else None
 
 
-def cancel(job_id):
+def cancel(job_id: str) -> None:
     flag = _cancel.get(job_id)
     if flag is not None:
         flag["stop"] = True
@@ -54,7 +55,7 @@ def cancel(job_id):
             job["message"] = "Снято с очереди."
 
 
-def submit(payload, chain=None):
+def submit(payload: dict, chain: list[dict] | None = None) -> list[str]:
     cfg = config_store.load()
     prompt = seal(payload["prompt"])
     created = []
@@ -103,7 +104,7 @@ def submit(payload, chain=None):
     return created
 
 
-def submit_chain(payload):
+def submit_chain(payload: dict) -> list[str]:
     prompt = seal(payload["prompt"])
     quality = payload.get("quality") or "standard"
     seconds = int(payload.get("seconds") or 8)
@@ -121,7 +122,7 @@ def submit_chain(payload):
     return submit({"prompt": prompt}, [sd, wangp, framepack])
 
 
-def _one_step(payload, prompt):
+def _one_step(payload: dict, prompt: str) -> dict:
     pack = payload.get("pack") or {}
     return {
         "engine": payload.get("engine") or "sd",
@@ -142,7 +143,7 @@ def _one_step(payload, prompt):
     }
 
 
-def _profiles(quality):
+def _profiles(quality: str) -> tuple[dict, dict, dict]:
     if quality == "draft":
         return (
             {"engine": "sd", "width": 512, "height": 512, "steps": 12, "cfg": 4.5, "seconds": 0},
@@ -162,19 +163,17 @@ def _profiles(quality):
     )
 
 
-def _shot(cfg, job_id):
-    root = (cfg.get("paths") or {}).get("output") or (cfg.get("paths") or {}).get("projects")
-    if not root:
-        raise RuntimeError("Укажите папку готовых роликов. Путь не зашит в код.")
+def _shot(cfg: dict, job_id: str) -> Path:
+    root = resolve((cfg.get("paths") or {}).get("output") or (cfg.get("paths") or {}).get("projects") or "output")
     path = Path(root) / "shots" / job_id
     path.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(path).free
-    if free < 5 * 1024 ** 3:
+    if free < 5 * 1024**3:
         raise RuntimeError("На диске меньше 5 ГБ свободного места. Тяжёлая серия не запущена.")
     return path
 
 
-def _store_frames(shot, frames):
+def _store_frames(shot: Path, frames: list[dict]) -> None:
     folder = shot / "in"
     folder.mkdir(exist_ok=True)
     for index, frame in enumerate(frames):
@@ -186,7 +185,7 @@ def _store_frames(shot, frames):
         (folder / f"{index:02d}_{role}.png").write_bytes(raw)
 
 
-def _frame_path(shot, role):
+def _frame_path(shot: Path, role: str) -> str:
     folder = shot / "in"
     if not folder.exists():
         return ""
@@ -194,14 +193,14 @@ def _frame_path(shot, role):
     return str(matches[0]) if matches else ""
 
 
-def _refs(shot):
+def _refs(shot: Path) -> list[str]:
     folder = shot / "in"
     if not folder.exists():
         return []
     return [str(path) for path in sorted(folder.glob("*.png")) if "_start" not in path.name and "_end" not in path.name]
 
 
-def _ensure_worker():
+def _ensure_worker() -> None:
     global _worker_started
     with _lock:
         if _worker_started:
@@ -210,7 +209,7 @@ def _ensure_worker():
     threading.Thread(target=_loop, name="multstudio-queue", daemon=True).start()
 
 
-def _loop():
+def _loop() -> None:
     while True:
         job_id = _next_id()
         if not job_id:
@@ -220,10 +219,10 @@ def _loop():
             job = _jobs[job_id]
             job["status"] = "running"
             job["message"] = "Ждёт свободную карту"
-        threading.Thread(target=_run, args=(job_id,), name="shot-" + job_id, daemon=True).start()
+        threading.Thread(target=_run, args=(job_id,), name=f"shot-{job_id}", daemon=True).start()
 
 
-def _next_id():
+def _next_id() -> str | None:
     cfg = config_store.load()
     mode = cfg.get("memory_mode") or "careful"
     with _lock:
@@ -241,13 +240,13 @@ def _next_id():
     return None
 
 
-def _lane(engine, mode):
+def _lane(engine: str, mode: str) -> str:
     if mode != "split":
         return "shared"
     return "cuda:0" if engine == "sd" else "cuda:1"
 
 
-def _run(job_id):
+def _run(job_id: str) -> None:
     cfg = config_store.load()
     with _lock:
         job = _jobs[job_id]
@@ -291,7 +290,7 @@ def _run(job_id):
                 time.sleep(min(cool, 5))
 
 
-def _switch_memory(cfg, engine):
+def _switch_memory(cfg: dict, engine: str) -> None:
     mode = cfg.get("memory_mode") or "careful"
     if mode == "careful" and engine != "sd":
         stop_sd(_holders)
@@ -299,7 +298,7 @@ def _switch_memory(cfg, engine):
         stop_sd(_holders)
 
 
-def _dispatch(cfg, job, lane, flag):
+def _dispatch(cfg: dict, job: dict, lane: str, flag: dict) -> Path:
     shot = Path(job["shot"])
     start = _frame_path(shot, "start") or _frame_path(shot, "character")
     end = _frame_path(shot, "end")
@@ -309,7 +308,8 @@ def _dispatch(cfg, job, lane, flag):
     common["end"] = end
     common["refs"] = refs
     if start:
-        common["init_image"] = base64.b64encode(Path(start).read_bytes()).decode("ascii")
+        data = base64.b64encode(Path(start).read_bytes()).decode("ascii")
+        common["init_image"] = data
     if job["engine"] == "sd":
         with _lock:
             job["message"] = "Stable Diffusion пишет ключевой кадр"
@@ -323,7 +323,7 @@ def _dispatch(cfg, job, lane, flag):
     return run_framepack(cfg, common, lane, flag)
 
 
-def _public(job):
+def _public(job: dict) -> dict:
     return {
         "id": job["id"],
         "engine": job["engine"],

@@ -1,4 +1,13 @@
-config.json
+runtime/
+output/
+temp/
+frames/
 shots/
+models/cache/
+models/sd/*
+models/lora/*
+!models/sd/.gitkeep
+!models/lora/.gitkeep
 __pycache__/
 *.pyc
+engines/sd/venv/

@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from multstudio.config import resolve
 from multstudio.ffmpeg_ops import kill_tree
 from multstudio.prompt_gate import assert_unchanged, seal
 
@@ -14,9 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNERS = ROOT / "runners"
 
 
-def _env_for(lane):
+def _env_for(lane: str) -> dict:
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONNOUSERSITE"] = "1"
+    cache = resolve("models/cache")
+    env["HF_HOME"] = cache
+    env["HUGGINGFACE_HUB_CACHE"] = str(Path(cache) / "hub")
     if lane == "cuda:0":
         env["CUDA_VISIBLE_DEVICES"] = "0"
     elif lane == "cuda:1":
@@ -24,12 +29,32 @@ def _env_for(lane):
     return env
 
 
-def _popen(cmd, cwd, env):
-    return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+def _abs(value: str) -> str:
+    return resolve(value)
 
 
-def _read(proc, cancel_flag):
-    chunks = []
+def _ready(python: str) -> None:
+    if not python or not Path(python).exists():
+        raise RuntimeError(
+            "Портативная сборка ещё не собрана. Запустите install_windows.bat в папке МультСтудии и дождитесь конца."
+        )
+
+
+def _popen(cmd: list[str], cwd: str, env: dict) -> subprocess.Popen:
+    return subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def _read(proc: subprocess.Popen, cancel_flag: dict) -> str:
+    chunks: list[str] = []
+    assert proc.stdout is not None
     while True:
         if cancel_flag.get("stop"):
             kill_tree(proc)
@@ -43,26 +68,16 @@ def _read(proc, cancel_flag):
         time.sleep(0.05)
     tail = "".join(chunks)
     if proc.returncode not in (0, None):
-        if "out of memory" in tail.lower():
-            raise RuntimeError("Нехватка видеопамяти CUDA. Понизьте разрешение или длину. Комбайн не закрыт.")
+        lowered = tail.lower()
+        if "out of memory" in lowered:
+            raise RuntimeError(
+                "Нехватка видеопамяти CUDA. Понизьте разрешение или длину, либо усильте выгрузку. Комбайн не закрыт."
+            )
         raise RuntimeError(tail[-1200:] or "Движок завершился с ошибкой.")
     return tail
 
 
-def _last_json(log):
-    for line in reversed(log.splitlines()):
-        line = line.strip()
-        if line.startswith("{") and line.endswith("}"):
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(data, dict):
-                return data
-    return {}
-
-
-def sd_alive(api):
+def sd_alive(api: str) -> bool:
     try:
         with urllib.request.urlopen(api.rstrip("/") + "/sdapi/v1/memory", timeout=2) as response:
             return response.status == 200
@@ -70,18 +85,30 @@ def sd_alive(api):
         return False
 
 
-def ensure_sd(cfg, lane, holders):
+def ensure_sd(cfg: dict, lane: str, holders: dict) -> str:
     block = cfg["engines"]["stable_diffusion"]
     api = str(block.get("api") or "http://127.0.0.1:7860").rstrip("/")
     if sd_alive(api):
         return api
-    root = str(block.get("root") or "")
+    root = _abs(str(block.get("root") or "engines/sd"))
     if not root:
         raise RuntimeError("Не задан каталог Stable Diffusion.")
-    python = str(block.get("python") or "") or "python"
+    python = _abs(str(block.get("python") or "engines/sd/venv/Scripts/python.exe"))
+    _ready(python)
     if holders.get("sd") and holders["sd"].poll() is None:
         return api
-    cmd = [python, str(Path(root) / "webui.py"), *list(block.get("extra_args") or [])]
+    args: list[str] = []
+    raw = [str(item) for item in (block.get("extra_args") or [])]
+    index = 0
+    while index < len(raw):
+        item = raw[index]
+        if item in {"--ckpt-dir", "--lora-dir"} and index + 1 < len(raw):
+            args.extend([item, _abs(raw[index + 1])])
+            index += 2
+            continue
+        args.append(item)
+        index += 1
+    cmd = [python, str(Path(root) / "webui.py"), *args]
     holders["sd"] = _popen(cmd, root, _env_for(lane))
     for _ in range(180):
         if sd_alive(api):
@@ -92,14 +119,14 @@ def ensure_sd(cfg, lane, holders):
     raise RuntimeError("Stable Diffusion не ответил за три минуты.")
 
 
-def stop_sd(holders):
+def stop_sd(holders: dict) -> None:
     proc = holders.get("sd")
     if proc is not None and proc.poll() is None:
         kill_tree(proc)
     holders["sd"] = None
 
 
-def run_sd(cfg, job, lane, holders, cancel_flag):
+def run_sd(cfg: dict, job: dict, lane: str, holders: dict, cancel_flag: dict) -> Path:
     prompt = seal(job["prompt"])
     api = ensure_sd(cfg, lane, holders)
     shot = Path(job["shot"])
@@ -114,15 +141,20 @@ def run_sd(cfg, job, lane, holders, cancel_flag):
         "sampler_name": job.get("sampler") or "Euler a",
         "seed": int(job["seed"]),
     }
-    if job.get("checkpoint"):
-        payload["override_settings"] = {"sd_model_checkpoint": job["checkpoint"]}
+    checkpoint = job.get("checkpoint") or ""
+    if checkpoint:
+        payload["override_settings"] = {"sd_model_checkpoint": checkpoint}
     url = api + "/sdapi/v1/txt2img"
     if init:
         payload["init_images"] = [init]
         payload["denoising_strength"] = 0.42
         url = api + "/sdapi/v1/img2img"
     assert_unchanged(payload["prompt"], prompt)
-    request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
     if cancel_flag.get("stop"):
         raise RuntimeError("Задача остановлена, память освобождена.")
     try:
@@ -132,7 +164,7 @@ def run_sd(cfg, job, lane, holders, cancel_flag):
         detail = error.read().decode("utf-8", "replace")[-800:]
         if "out of memory" in detail.lower():
             raise RuntimeError("Нехватка видеопамяти в Stable Diffusion. Понизьте разрешение.") from error
-        raise RuntimeError("Stable Diffusion отклонил запрос: " + detail) from error
+        raise RuntimeError(f"Stable Diffusion отклонил запрос: {detail}") from error
     images = body.get("images") or []
     if not images:
         raise RuntimeError("Stable Diffusion не вернул кадр.")
@@ -145,16 +177,15 @@ def run_sd(cfg, job, lane, holders, cancel_flag):
     return dest
 
 
-def run_wangp(cfg, job, lane, cancel_flag):
+def run_wangp(cfg: dict, job: dict, lane: str, cancel_flag: dict) -> Path:
     prompt = seal(job["prompt"])
     block = cfg["engines"]["wangp"]
-    root = str(block.get("root") or "")
-    if not root:
-        raise RuntimeError("Не задан каталог WanGP.")
-    model = job.get("model_type") or block.get("model_type") or ""
-    if not model:
-        raise RuntimeError("Не задан model_type WanGP.")
-    python = str(block.get("python") or "") or "python"
+    root = _abs(str(block.get("root") or "engines/wangp"))
+    if not Path(root).exists():
+        raise RuntimeError("В пакете нет WanGP. Репозиторий скачан не целиком.")
+    model = job.get("model_type") or block.get("model_type") or "i2v"
+    python = _abs(str(block.get("python") or "runtime/wangp/Scripts/python.exe"))
+    _ready(python)
     shot = Path(job["shot"])
     payload = {
         "root": root,
@@ -162,9 +193,9 @@ def run_wangp(cfg, job, lane, cancel_flag):
         "cli_args": list(block.get("cli_args") or []),
         "model_type": model,
         "prompt": prompt,
-        "resolution": str(int(job["width"])) + "x" + str(int(job["height"])),
+        "resolution": f"{int(job['width'])}x{int(job['height'])}",
         "steps": int(job["steps"]),
-        "video_length": str(int(job["seconds"])) + "s",
+        "video_length": f"{int(job['seconds'])}s",
         "seed": int(job["seed"]),
         "start": job.get("start") or "",
         "end": job.get("end") or "",
@@ -181,20 +212,21 @@ def run_wangp(cfg, job, lane, cancel_flag):
     files = line.get("files") or []
     if not line.get("ok") or not files:
         errors = "; ".join(line.get("errors") or []) or log[-800:]
-        raise RuntimeError("WanGP не собрал ролик. " + errors)
+        raise RuntimeError(f"WanGP не собрал ролик. {errors}")
     return Path(files[0])
 
 
-def run_framepack(cfg, job, lane, cancel_flag):
+def run_framepack(cfg: dict, job: dict, lane: str, cancel_flag: dict) -> Path:
     prompt = seal(job["prompt"])
     block = cfg["engines"]["framepack"]
-    root = str(block.get("root") or "")
-    if not root:
-        raise RuntimeError("Не задан каталог FramePack.")
+    root = _abs(str(block.get("root") or "engines/framepack"))
+    if not Path(root).exists():
+        raise RuntimeError("В пакете нет FramePack. Репозиторий скачан не целиком.")
     image = job.get("start") or ""
     if not image:
         raise RuntimeError("FramePack нужен стартовый кадр: фото или последний кадр прошлой сцены.")
-    python = str(block.get("python") or "") or "python"
+    python = _abs(str(block.get("python") or "runtime/framepack/Scripts/python.exe"))
+    _ready(python)
     shot = Path(job["shot"])
     payload = {
         "root": root,
@@ -215,3 +247,16 @@ def run_framepack(cfg, job, lane, cancel_flag):
     if not line.get("file"):
         raise RuntimeError(log[-800:] or "FramePack не вернул файл.")
     return Path(line["file"])
+
+
+def _last_json(log: str) -> dict:
+    for line in reversed(log.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+    return {}
