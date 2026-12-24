@@ -1,5 +1,7 @@
 # МультСтудия
 
+Стабильный релиз: [v1.0.0](https://github.com/StudiaHive/MultStudio/releases/tag/v1.0.0).
+
 Готовый исходный пакет. В репозитории уже лежат все три движка. На компьютере один файл собирает из них портативную папку: Python, Git, FFmpeg и библиотеки ставятся внутрь `runtime`, в систему ничего ставить не нужно.
 
 - `engines/sd` — [StableDiffusion](https://github.com/StudiaHive/StableDiffusion), ключевой кадр
@@ -8,7 +10,7 @@
 
 ## Что сделать
 
-1. Скачать этот репозиторий архивом или через `git clone`.
+1. Скачать архив релиза [v1.0.0](https://github.com/StudiaHive/MultStudio/releases/tag/v1.0.0) (исходники) или клонировать тег `v1.0.0`.
 2. Запустить `install_windows.bat` и дождаться конца. Это сборка, один раз.
 3. Положить чекпоинт мультфильма, файл `.safetensors`, в папку `models\sd`.
 4. Запустить `launch_windows.bat`.
