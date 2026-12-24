@@ -1,0 +1,32 @@
+{
+  "ram_limit_gb": 20,
+  "memory_mode": "careful",
+  "cpu_threads": 12,
+  "cooldown_sec": 12,
+  "vram_reserve_gb": 2,
+  "paths": {
+    "models": "",
+    "lora": "",
+    "projects": "",
+    "output": "",
+    "temp": "",
+    "cache": "",
+    "frames": ""
+  },
+  "engines": {
+    "stable_diffusion": {
+      "root": "",
+      "python": "",
+      "api": "http://127.0.0.1:7860",
+      "extra_args": ["--api", "--nowebui", "--medvram"]
+    },
+    "wangp": {
+      "root": "",
+      "python": "",
+      "model_type": "",
+      "cli_args": ["--attention", "sdpa"]
+    },
+    "framepack": { "root": "", "python": "" },
+    "ffmpeg": ""
+  }
+}
